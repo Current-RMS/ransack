@@ -895,9 +895,10 @@ module Ransack
     end
 
     describe 'unknown pd key' do
-      it 'ignores pd as an unknown condition and does not add a join' do
+      it 'ignores pd as an unknown condition without adding joins or predicates' do
         search = Search.new(Person, pd: 'articles_title')
-        expect(search.result.to_sql).not_to match(/JOIN/i)
+        expect(search.conditions).to be_empty
+        expect(search.result.to_sql).to eq(Person.all.to_sql)
       end
     end
   end
