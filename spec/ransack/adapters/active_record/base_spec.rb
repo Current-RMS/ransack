@@ -845,6 +845,28 @@ module Ransack
               end
             end
           end
+
+          context 'without memoization' do
+            it 'recomputes attributes when a ransacker is added after the first call' do
+              dynamic_model = Class.new(::ActiveRecord::Base) do
+                self.table_name = 'people'
+
+                def self.name
+                  'DynamicMemoizationAttrPerson'
+                end
+
+                def self.ransackable_attributes(auth_object = nil)
+                  super
+                end
+              end
+
+              allow(dynamic_model).to receive(:warn_deprecated)
+              expect(dynamic_model.ransackable_attributes).not_to include('dynamic_field')
+
+              dynamic_model.ransacker(:dynamic_field) { |parent| parent.table[:name] }
+              expect(dynamic_model.ransackable_attributes).to include('dynamic_field')
+            end
+          end
         end
 
         describe '#ransortable_attributes' do
@@ -906,6 +928,28 @@ module Ransack
                 expect { subject }.to output(/Ransack's builtin `ransackable_associations` method is deprecated/).to_stderr
                 expect(subject).to be_empty
               end
+            end
+          end
+
+          context 'without memoization' do
+            it 'recomputes associations when an association is added after the first call' do
+              dynamic_model = Class.new(::ActiveRecord::Base) do
+                self.table_name = 'people'
+
+                def self.name
+                  'DynamicMemoizationAssocPerson'
+                end
+
+                def self.ransackable_associations(auth_object = nil)
+                  super
+                end
+              end
+
+              allow(dynamic_model).to receive(:warn_deprecated)
+              expect(dynamic_model.ransackable_associations).not_to include('dynamic_articles')
+
+              dynamic_model.has_many :dynamic_articles, class_name: 'Article', foreign_key: :person_id
+              expect(dynamic_model.ransackable_associations).to include('dynamic_articles')
             end
           end
         end

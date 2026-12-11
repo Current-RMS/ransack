@@ -213,6 +213,12 @@ module Ransack
             expect(subject.type_for(mock_attr)).to be_nil
           end
         end
+
+        describe '#ransackable_alias' do
+          it 'returns nil when given nil' do
+            expect(subject.ransackable_alias(nil)).to be_nil
+          end
+        end
       end
     end
   end
