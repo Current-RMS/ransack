@@ -3,7 +3,6 @@ require 'spec_helper'
 module Ransack
   module Helpers
     describe FormHelper do
-
       router = ActionDispatch::Routing::RouteSet.new
       router.draw do
         resources :people, :notes
@@ -458,9 +457,7 @@ module Ransack
       end
 
       context 'view has existing parameters' do
-
         describe '#sort_link should not remove existing params' do
-
           before { @controller.view_context.params[:exist] = 'existing' }
 
           subject {
@@ -478,7 +475,6 @@ module Ransack
         end
 
         describe '#sort_url should not remove existing params' do
-
           before { @controller.view_context.params[:exist] = 'existing' }
 
           subject {
@@ -496,12 +492,12 @@ module Ransack
         end
 
         context 'using a real ActionController::Parameter object' do
-
           describe 'with symbol q:, #sort_link should include search params' do
             subject { @controller.view_context.sort_link(Person.ransack, :name) }
             let(:params) { ActionController::Parameters.new(
               { q: { name_eq: 'TEST' }, controller: 'people' }
               ) }
+
             before { @controller.instance_variable_set(:@params, params) }
 
             it {
@@ -517,6 +513,7 @@ module Ransack
             let(:params) { ActionController::Parameters.new(
               { q: { name_eq: 'TEST' }, controller: 'people' }
               ) }
+
             before { @controller.instance_variable_set(:@params, params) }
 
             it {
@@ -533,6 +530,7 @@ module Ransack
               ActionController::Parameters.new(
                 { 'q' => { name_eq: 'Test2' }, controller: 'people' }
                 ) }
+
             before { @controller.instance_variable_set(:@params, params) }
 
             it {
@@ -549,6 +547,7 @@ module Ransack
               ActionController::Parameters.new(
                 { 'q' => { name_eq: 'Test2' }, controller: 'people' }
                 ) }
+
             before { @controller.instance_variable_set(:@params, params) }
 
             it {
@@ -816,6 +815,144 @@ module Ransack
         it { should_not match /href=".*other_domain/ }
       end
 
+      # A value-less `?only_path` arrives as nil and turns on the host options.
+      describe "#sort_link ignores url options in params" do
+        {
+          'only_path' => { only_path: nil },
+          'host' => { only_path: nil, host: 'other_domain' },
+          'domain' => { only_path: nil, domain: 'other_domain' },
+          'tld_length' => { only_path: nil, tld_length: '0' },
+          'subdomain' => { only_path: nil, subdomain: 'other_domain' },
+          'protocol' => { only_path: nil, protocol: 'ftp' },
+          'port' => { only_path: nil, port: '8080' },
+          'script_name' => { script_name: '//other_domain' },
+          'original_script_name' => { original_script_name: '//other_domain' },
+          'anchor' => { anchor: 'top' },
+          'trailing_slash' => { trailing_slash: '1' },
+          'params' => { params: { other_domain: '1' } },
+          'use_route' => { use_route: 'admin_comments' },
+          '_recall' => { _recall: '1' }
+        }.each do |name, url_params|
+          context "with #{name}" do
+            before do
+              url_params.each do |key, value|
+                @controller.view_context.params[key] = value
+              end
+            end
+            subject {
+              @controller.view_context
+              .sort_link(Person.ransack, :name, controller: 'people')
+            }
+
+            it { should match /href="\/people\?q(%5B|\[)s(%5D|\])=name\+asc"/ }
+          end
+        end
+      end
+
+      # A routing proxy builds a full URL, so these need no `?only_path`.
+      describe "#sort_link via a routing proxy ignores url options" do
+        {
+          'host' => { host: 'other_domain' },
+          'domain' => { domain: 'other_domain' },
+          'protocol' => { protocol: 'ftp' },
+          'port' => { port: '8080' },
+          'script_name' => { script_name: '//other_domain' }
+        }.each do |name, url_params|
+          context "with #{name}" do
+            before do
+              url_params.each do |key, value|
+                @controller.view_context.params[key] = value
+              end
+            end
+            subject {
+              view = @controller.view_context
+              proxy = ActionDispatch::Routing::RoutesProxy
+                .new(router, view, router.url_helpers)
+              view.define_singleton_method(:people_app) { proxy }
+              view.sort_link(
+                [:people_app, Person.ransack], :name, controller: 'people'
+              )
+            }
+
+            it {
+              should match(
+                /href="http:\/\/test\.host\/people
+                \?q(%5B|\[)s(%5D|\])=name\+asc"/x
+              )
+            }
+          end
+        end
+      end
+
+      describe "#sort_link keeps a user param but not the password" do
+        before do
+          @controller.view_context.params[:only_path] = nil
+          @controller.view_context.params[:user] = 'other_domain'
+          @controller.view_context.params[:password] = 'secret'
+        end
+        subject {
+          @controller.view_context
+          .sort_link(Person.ransack, :name, controller: 'people')
+        }
+
+        it {
+          should match(
+            /href="\/people\?q(%5B|\[)s(%5D|\])=name\+asc
+            &amp;user=other_domain"/x
+          )
+        }
+      end
+
+      describe "#sort_url ignores url options in params" do
+        before do
+          @controller.view_context.params[:script_name] = '//other_domain'
+        end
+        subject {
+          @controller.view_context
+          .sort_url(Person.ransack, :name, controller: 'people')
+        }
+
+        it { should match /\A\/people\?q(%5B|\[)s(%5D|\])=name\+asc\z/ }
+      end
+
+      # The reflected XSS: script_name is prepended to the path unvalidated.
+      describe "#sort_link and #sort_url ignore a javascript: script_name" do
+        %i[script_name original_script_name].each do |key|
+          context "in #{key}" do
+            before do
+              @controller.view_context.params[key] =
+                'javascript:alert(document.domain)//'
+            end
+
+            it {
+              expect(
+                @controller.view_context
+                .sort_link(Person.ransack, :name, controller: 'people')
+              ).to match /href="\/people\?q(%5B|\[)s(%5D|\])=name\+asc"/
+            }
+
+            it {
+              expect(
+                @controller.view_context
+                .sort_url(Person.ransack, :name, controller: 'people')
+              ).to match /\A\/people\?q(%5B|\[)s(%5D|\])=name\+asc\z/
+            }
+          end
+        end
+      end
+
+      describe "SortLink with a plain Hash of params" do
+        subject {
+          FormHelper::SortLink.new(
+            Person.ransack, :name, [],
+            'script_name' => 'javascript:alert(1)//', 'page' => '2'
+          ).url_options
+        }
+
+        it { should_not have_key 'script_name' }
+        it { should include 'page' => '2' }
+      end
+
       describe '#search_form_for with default format' do
         subject { @controller.view_context
           .search_form_for(Person.ransack) {} }
@@ -850,11 +987,226 @@ module Ransack
         before do
           Ransack.configure { |c| c.search_key = :example }
         end
+        after do
+          Ransack.configure { |c| c.search_key = :q }
+        end
         subject {
           @controller.view_context
           .search_form_for(Person.ransack) { |f| f.text_field :name_eq }
         }
         it { should match /example_name_eq/ }
+      end
+
+      describe '#search_form_with with default format' do
+        subject { @controller.view_context
+          .search_form_with(model: Person.ransack) {} }
+        it { should match /action="\/people"/ }
+      end
+
+      describe '#search_form_with with pdf format' do
+        subject {
+          @controller.view_context
+          .search_form_with(model: Person.ransack, format: :pdf) {}
+        }
+        it { should match /action="\/people.pdf"/ }
+      end
+
+      describe '#search_form_with with json format' do
+        subject {
+          @controller.view_context
+          .search_form_with(model: Person.ransack, format: :json) {}
+        }
+        it { should match /action="\/people.json"/ }
+      end
+
+      describe '#search_form_with with an array of routes' do
+        subject {
+          @controller.view_context
+          .search_form_with(model: [:admin, Comment.ransack]) {}
+        }
+        it { should match /action="\/admin\/comments"/ }
+      end
+
+      describe '#search_form_with with custom default search key' do
+        before do
+          Ransack.configure { |c| c.search_key = :example }
+        end
+        after do
+          Ransack.configure { |c| c.search_key = :q }
+        end
+        subject {
+          @controller.view_context
+          .search_form_with(model: Person.ransack) { |f| f.text_field :name_eq }
+        }
+        it { should match /example\[name_eq\]/ }
+      end
+
+      describe '#search_form_with without Ransack::Search object' do
+        it 'raises ArgumentError' do
+          expect {
+            @controller.view_context.search_form_with(model: "not a search object") {}
+          }.to raise_error(ArgumentError, 'No Ransack::Search object was provided to search_form_with!')
+        end
+      end
+
+      describe '#turbo_search_form_for with default options' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack) {}
+        }
+        it { should match /action="\/people"/ }
+        it { should match /method="post"/ }
+        it { should match /data-turbo-action="advance"/ }
+      end
+
+      describe '#turbo_search_form_for with custom method' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack, method: :patch) {}
+        }
+        it { should match /method="post"/ }
+        it { should match /name="_method" value="patch"/ }
+        it { should match /data-turbo-action="advance"/ }
+      end
+
+      describe '#turbo_search_form_for with turbo_frame' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack, turbo_frame: 'search_results') {}
+        }
+        it { should match /data-turbo-frame="search_results"/ }
+      end
+
+      describe '#turbo_search_form_for with custom turbo_action' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack, turbo_action: 'replace') {}
+        }
+        it { should match /data-turbo-action="replace"/ }
+      end
+
+      describe '#turbo_search_form_for with format' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack, format: :json) {}
+        }
+        it { should match /action="\/people.json"/ }
+      end
+
+      describe '#turbo_search_form_for with array of routes' do
+        subject {
+          @controller.view_context
+          .turbo_search_form_for([:admin, Comment.ransack]) {}
+        }
+        it { should match /action="\/admin\/comments"/ }
+      end
+
+      describe '#turbo_search_form_for with custom search key' do
+        before do
+          Ransack.configure { |c| c.search_key = :example }
+        end
+        after do
+          Ransack.configure { |c| c.search_key = :q }
+        end
+        subject {
+          @controller.view_context
+          .turbo_search_form_for(Person.ransack) { |f| f.text_field :name_eq }
+        }
+        it { should match /example_name_eq/ }
+      end
+
+      describe '#turbo_search_form_for without Ransack::Search object' do
+        it 'raises ArgumentError' do
+          expect {
+            @controller.view_context.turbo_search_form_for("not a search object") {}
+          }.to raise_error(ArgumentError, 'No Ransack::Search object was provided to turbo_search_form_for!')
+        end
+      end
+
+      describe 'private helper methods' do
+        let(:helper) { @controller.view_context }
+        let(:search) { Person.ransack }
+
+        describe '#build_turbo_options' do
+          it 'builds turbo options with frame' do
+            options = { turbo_frame: 'results', turbo_action: 'replace' }
+            result = helper.send(:build_turbo_options, options)
+            expect(result).to eq({
+              data: {
+                turbo_frame: 'results',
+                turbo_action: 'replace'
+              }
+            })
+            expect(options).to be_empty
+          end
+
+          it 'builds turbo options without frame' do
+            options = { turbo_action: 'advance' }
+            result = helper.send(:build_turbo_options, options)
+            expect(result).to eq({ data: { turbo_action: 'advance' } })
+          end
+
+          it 'uses default turbo action' do
+            options = {}
+            result = helper.send(:build_turbo_options, options)
+            expect(result).to eq({ data: { turbo_action: 'advance' } })
+          end
+        end
+
+        describe '#build_html_options' do
+          it 'builds HTML options with correct method' do
+            options = { class: 'custom' }
+            result = helper.send(:build_html_options, search, options, :post)
+            expect(result[:method]).to eq(:post)
+            expect(result[:class]).to include('custom')
+          end
+        end
+
+        describe '#extract_search_and_set_url' do
+          it 'extracts search from Ransack::Search object' do
+            options = {}
+            result = helper.send(:extract_search_and_set_url, search, options, 'search_form_for')
+            expect(result).to eq(search)
+            expect(options[:url]).to match(/people/)
+          end
+
+          it 'extracts search from array with Search object' do
+            options = {}
+            comment_search = Comment.ransack
+            result = helper.send(:extract_search_and_set_url, [:admin, comment_search], options, 'search_form_for')
+            expect(result).to eq(comment_search)
+            expect(options[:url]).to match(/admin/)
+          end
+
+          it 'raises error for invalid record with correct method name' do
+            options = {}
+            expect {
+              helper.send(:extract_search_and_set_url, "invalid", options, 'turbo_search_form_for')
+            }.to raise_error(ArgumentError, 'No Ransack::Search object was provided to turbo_search_form_for!')
+          end
+
+          it 'extracts search from Ransack::Search object for search_form_with' do
+            options = {}
+            result = helper.send(:extract_search_and_set_url, search, options, 'search_form_with')
+            expect(result).to eq(search)
+            expect(options[:url]).to match(/people/)
+          end
+
+          it 'extracts search from array with Search object for search_form_with' do
+            options = {}
+            comment_search = Comment.ransack
+            result = helper.send(:extract_search_and_set_url, [:admin, comment_search], options, 'search_form_with')
+            expect(result).to eq(comment_search)
+            expect(options[:url]).to match(/admin/)
+          end
+
+          it 'raises error for invalid record with correct method name for search_form_with' do
+            options = {}
+            expect {
+              helper.send(:extract_search_and_set_url, "invalid", options, 'search_form_with')
+            }.to raise_error(ArgumentError, 'No Ransack::Search object was provided to search_form_with!')
+          end
+        end
       end
     end
   end

@@ -178,7 +178,6 @@ module Ransack
         #     AND "articles"."title" = 'Test' AND "articles"."published" = 't' AND ('default_scope' = 'default_scope')
         # ) ORDER BY "people"."id" DESC
 
-        pending("spec should pass, but I do not know how/where to fix lib code")
         s = Search.new(Person, published_articles_title_not_eq: 'Test')
         expect(s.result.to_sql).to include 'default_scope'
         expect(s.result.to_sql).to include 'published'
@@ -270,6 +269,7 @@ module Ransack
           end
 
           specify { expect { subject }.to raise_error ArgumentError }
+          specify { expect { subject }.to raise_error InvalidSearchError }
         end
 
         context 'when ignore_unknown_conditions configuration option is true' do
@@ -300,6 +300,7 @@ module Ransack
 
         context 'when ignore_unknown_conditions search parameter is false' do
           specify { expect { with_ignore_unknown_conditions_false }.to raise_error ArgumentError }
+          specify { expect { with_ignore_unknown_conditions_false }.to raise_error InvalidSearchError }
         end
 
         context 'when ignore_unknown_conditions search parameter is true' do
@@ -310,6 +311,46 @@ module Ransack
       it 'does not modify the parameters' do
         params = { name_eq: '' }
         expect { Search.new(Person, params) }.not_to change { params }
+      end
+
+      context 'with empty search parameters' do
+        it 'handles completely empty parameters' do
+          search = Search.new(Person, {})
+          expect(search.result.to_sql).not_to match(/WHERE/)
+        end
+
+        it 'handles nil parameters' do
+          search = Search.new(Person, nil)
+          expect(search.result.to_sql).not_to match(/WHERE/)
+        end
+      end
+
+      context 'with whitespace-only values' do
+        before do
+          Ransack.configure { |c| c.strip_whitespace = true }
+        end
+
+        it 'removes whitespace-only values' do
+          expect_any_instance_of(Search).to receive(:build).with({})
+          Search.new(Person, name_eq: '   ')
+        end
+
+        it 'keeps values with content after whitespace stripping' do
+          expect_any_instance_of(Search).to receive(:build).with({ 'name_eq' => 'test' })
+          Search.new(Person, name_eq: '  test  ')
+        end
+      end
+
+      context 'with special characters in values' do
+        it 'handles values with special regex characters' do
+          search = Search.new(Person, name_cont: 'test[(){}^$|?*+.\\')
+          expect { search.result }.not_to raise_error
+        end
+
+        it 'handles values with SQL injection attempts' do
+          search = Search.new(Person, name_cont: "'; DROP TABLE people; --")
+          expect { search.result }.not_to raise_error
+        end
       end
 
       context "ransackable_scope" do
@@ -335,6 +376,147 @@ module Ransack
         end
       end
 
+      context "ransackable_scope with array arguments" do
+        around(:each) do |example|
+          Person.define_singleton_method(:domestic) do |countries|
+            self.where(name: countries)
+          end
+
+          Person.define_singleton_method(:flexible_scope) do |*args|
+            self.where(id: args)
+          end
+
+          Person.define_singleton_method(:two_param_scope) do |param1, param2|
+            self.where(name: param1, id: param2)
+          end
+
+          begin
+            example.run
+          ensure
+            Person.singleton_class.undef_method :domestic
+            Person.singleton_class.undef_method :flexible_scope
+            Person.singleton_class.undef_method :two_param_scope
+          end
+        end
+
+        it "handles scopes that take arrays as single arguments (arity 1)" do
+          allow(Person).to receive(:ransackable_scopes)
+            .and_return(Person.ransackable_scopes + [:domestic])
+
+          # This should not raise ArgumentError
+          expect {
+            s = Search.new(Person, domestic: ['US', 'JP'])
+            s.result # This triggers the actual scope call
+          }.not_to raise_error
+
+          s = Search.new(Person, domestic: ['US', 'JP'])
+          expect(s.instance_variable_get(:@scope_args)["domestic"]).to eq("US")
+        end
+
+        it "handles scopes with flexible arity (negative arity)" do
+          allow(Person).to receive(:ransackable_scopes)
+            .and_return(Person.ransackable_scopes + [:flexible_scope])
+
+          expect {
+            s = Search.new(Person, flexible_scope: ['US', 'JP'])
+            s.result
+          }.not_to raise_error
+        end
+
+        it "handles scopes with arity > 1" do
+          allow(Person).to receive(:ransackable_scopes)
+            .and_return(Person.ransackable_scopes + [:two_param_scope])
+
+          expect {
+            s = Search.new(Person, two_param_scope: ['param1', 'param2'])
+            s.result
+          }.not_to raise_error
+        end
+
+        it "still supports the workaround with nested arrays" do
+          allow(Person).to receive(:ransackable_scopes)
+            .and_return(Person.ransackable_scopes + [:domestic])
+
+          # The workaround from the issue should still work
+          expect {
+            s = Search.new(Person, domestic: [['US', 'JP']])
+            s.result
+          }.not_to raise_error
+        end
+      end
+    end
+
+    describe '#collapse_multiparameter_attributes!' do
+      def collapse(attrs)
+        Search.allocate.send(:collapse_multiparameter_attributes!, attrs)
+      end
+
+      it 'collapses legitimate multiparameter attributes' do
+        result = collapse(
+          'created_at(1i)' => '2021',
+          'created_at(2i)' => '1',
+          'created_at(3i)' => '5'
+        )
+        expect(result['created_at']).to eq [2021, 1, 5]
+      end
+
+      it 'drops a position larger than the allowed number of components' do
+        result = collapse('created_at(100000000000i)' => '1')
+        expect(result).not_to have_key('created_at')
+      end
+
+      it 'drops a zero or negative position' do
+        result = collapse('created_at(0i)' => '1', 'created_at(-1i)' => '1')
+        expect(result).not_to have_key('created_at')
+      end
+
+      it 'drops a key with no position' do
+        result = collapse('created_at(' => '1', 'created_at()' => '2')
+        expect(result).to eq({})
+        expect {
+          Person.ransack('created_at(' => '1').result.to_sql
+        }.not_to raise_error
+      end
+
+      it 'keeps a plain value and drops the fragments given alongside it' do
+        result = collapse('created_at' => '2020', 'created_at(1i)' => '2021')
+        expect(result).to eq('created_at' => '2020')
+        expect {
+          Person.ransack('created_at' => '2020', 'created_at(1i)' => '2021').result.to_sql
+        }.not_to raise_error
+      end
+
+      it 'keeps the position at the upper boundary and drops just past it' do
+        at_limit = collapse('created_at(16i)' => '1')
+        expect(at_limit['created_at'].length).to eq 16
+
+        past_limit = collapse('created_at(17i)' => '1')
+        expect(past_limit).not_to have_key('created_at')
+      end
+
+      it 'does not raise or exhaust memory for a crafted huge position (DoS)' do
+        expect {
+          Person.ransack('created_at(100000000000i)' => '1').result.to_sql
+        }.not_to raise_error
+      end
+
+      context 'when the position has no cast suffix (e.g. (10000) not (10000i))' do
+        it 'stores a small uncast position as its raw value' do
+          result = collapse('created_at(1)' => 'x')
+          expect(result['created_at']).to eq ['x']
+        end
+
+        it 'drops a large uncast position' do
+          result = collapse('created_at(10000)' => '1')
+          expect(result).not_to have_key('created_at')
+        end
+
+        it 'does not raise or exhaust memory for a crafted huge uncast position (DoS)' do
+          expect {
+            Person.ransack('created_at(100000000000)' => '1').result.to_sql
+          }.not_to raise_error
+        end
+      end
     end
 
     describe '#result' do
@@ -347,6 +529,7 @@ module Ransack
       let(:notable_type_field) {
         "#{quote_table_name("notes")}.#{quote_column_name("notable_type")}"
       }
+
       it 'evaluates conditions contextually' do
         s = Search.new(Person, children_name_eq: 'Ernie')
         expect(s.result).to be_an ActiveRecord::Relation
@@ -366,8 +549,9 @@ module Ransack
 
         expect(real_query)
                 .to match(%r{LEFT OUTER JOIN articles ON (\('default_scope' = 'default_scope'\) AND )?articles.person_id = people.id})
+        # Rails 8.1+ / Arel 10+ use "AS" for join table aliases (e.g. "articles AS articles_people")
         expect(real_query)
-                .to match(%r{LEFT OUTER JOIN articles articles_people ON (\('default_scope' = 'default_scope'\) AND )?articles_people.person_id = parents_people.id})
+                .to match(%r{LEFT OUTER JOIN articles(\s+AS)?\s+articles_people ON (\('default_scope' = 'default_scope'\) AND )?articles_people.person_id = parents_people.id})
 
         expect(real_query)
           .to include "people.name = 'person_name_query'"
@@ -397,7 +581,9 @@ module Ransack
           WHERE (people.name = 'Ernie' AND parents_people.name = 'Test')
         SQL
         .squish
-        expect(real_query).to eq expected_query
+        # Normalize JOIN alias format: Rails 8.1+ / Arel 10+ output "AS" (e.g. "people AS parents_people")
+        normalize_join_aliases = ->(sql) { sql.gsub(/\s+AS\s+/, ' ') }
+        expect(normalize_join_aliases.call(real_query)).to eq normalize_join_aliases.call(expected_query)
       end
 
       it 'evaluates compound conditions contextually' do
@@ -453,7 +639,7 @@ module Ransack
 
         all_or_load, uniq_or_distinct = :load, :distinct
         expect(s.result.send(all_or_load).size)
-        .to eq(9000)
+        .to eq(8998)
         expect(s.result(distinct: true).size)
         .to eq(10)
         expect(s.result.send(all_or_load).send(uniq_or_distinct))
@@ -475,6 +661,11 @@ module Ransack
     describe '#sorts=' do
       before do
         @s = Search.new(Person)
+      end
+
+      it 'doesn\'t creates sorts' do
+        @s.sorts = ''
+        expect(@s.sorts.size).to eq(0)
       end
 
       it 'creates sorts based on a single attribute/direction' do
@@ -614,6 +805,18 @@ module Ransack
         expect(@s.result.first.id).to eq 1
       end
 
+      it 'raises ArgumentError when an invalid argument is sent' do
+        expect do
+          @s.sorts = 1234
+        end.to raise_error(ArgumentError,  "Invalid argument (Integer) supplied to sorts=")
+      end
+
+      it 'raises InvalidSearchError when an invalid argument is sent' do
+        expect do
+          @s.sorts = 1234
+        end.to raise_error(Ransack::InvalidSearchError,  "Invalid argument (Integer) supplied to sorts=")
+      end
+
       it "PG's sort option", if: ::ActiveRecord::Base.connection.adapter_name == "PostgreSQL" do
         default = Ransack.options.clone
 
@@ -688,6 +891,14 @@ module Ransack
           { m: 'or', name_eq: 'Ernie', children_name_eq: 'Ernie' }
         ]
         expect(@s.groupings.first.children_name_eq).to eq 'Ernie'
+      end
+    end
+
+    describe 'unknown pd key' do
+      it 'ignores pd as an unknown condition without adding joins or predicates' do
+        search = Search.new(Person, pd: 'articles_title')
+        expect(search.conditions).to be_empty
+        expect(search.result.to_sql).to eq(Person.all.to_sql)
       end
     end
   end

@@ -15,8 +15,13 @@ rails_version = case rails
                 end
 
 gem 'faker'
-gem 'sqlite3', '~> 1.4'
+if ::Gem::Version.new(rails_version) > ::Gem::Version.new('7.3')
+  gem 'sqlite3', '>= 2.1'
+else
+  gem 'sqlite3', '~> 1.4'
+end
 gem 'pg'
+gem 'activerecord-postgis-adapter'
 gem 'pry'
 gem 'byebug'
 
@@ -45,9 +50,10 @@ end
 gem 'mysql2'
 
 group :test do
-  gem 'machinist', '~> 1.0.6'
+  gem 'factory_bot'
   gem 'rspec'
   gem 'simplecov', require: false
 end
 
 gem 'rubocop', require: false
+gem 'rubocop-rspec', require: false
